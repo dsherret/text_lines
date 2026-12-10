@@ -852,7 +852,7 @@ mod tests {
   #[test]
   fn readme_example() {
     let text = "Line 1\n\tLine 2";
-    let info = TextLines::new(&text);
+    let info = TextLines::new(text);
 
     assert_eq!(info.line_index(9), 1);
     assert_eq!(
@@ -870,7 +870,7 @@ mod tests {
       }
     );
 
-    let info = TextLines::with_indent_width(&text, 2);
+    let info = TextLines::with_indent_width(text, 2);
     assert_eq!(
       info.line_and_column_display(9),
       LineAndColumnDisplay {
