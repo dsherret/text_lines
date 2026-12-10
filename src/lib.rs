@@ -125,22 +125,6 @@ impl TextLines {
     }
   }
 
-  fn line_multi_byte_chars(&self, line: &TextLine) -> &[MultiByteCharInfo] {
-    let start = self
-      .multi_byte_chars
-      .partition_point(|c| c.byte_index < line.start_index);
-    let end = self
-      .multi_byte_chars
-      .partition_point(|c| c.byte_index < line.end_index);
-    &self.multi_byte_chars[start..end.max(start)]
-  }
-
-  fn line_tab_chars(&self, line: &TextLine) -> &[usize] {
-    let start = self.tab_chars.partition_point(|i| *i < line.start_index);
-    let end = self.tab_chars.partition_point(|i| *i < line.end_index);
-    &self.tab_chars[start..end.max(start)]
-  }
-
   /// Gets the number of lines in the text.
   pub fn lines_count(&self) -> usize {
     self.lines.len()
@@ -216,9 +200,11 @@ impl TextLines {
     let mut last_char_index = 0;
     let mut last_byte_index = 0;
 
+    // the multi-byte chars are in file order, so walk them alongside the lines
+    let mut multi_byte_chars = self.multi_byte_chars.iter().peekable();
     let mut lines = self.lines.iter().peekable();
     while let Some(line) = lines.next() {
-      for char_info in self.line_multi_byte_chars(line) {
+      while let Some(char_info) = multi_byte_chars.next_if(|c| c.byte_index < line.end_index) {
         let char_length = char_info.byte_index - last_byte_index;
         if last_char_index + char_length >= char_index {
           let byte_diff = char_index - last_char_index;
@@ -251,11 +237,13 @@ impl TextLines {
 
   /// Gets a character index from the provided byte index.
   pub fn char_index(&self, byte_index: usize) -> usize {
+    // the multi-byte chars are in file order, so walk them alongside the lines
+    let mut multi_byte_chars = self.multi_byte_chars.iter().peekable();
     let mut lines = self.lines.iter().peekable();
     let mut last_char_index = 0;
     let mut last_byte_index = 0;
     while let Some(line) = lines.next() {
-      for char_info in self.line_multi_byte_chars(line) {
+      while let Some(char_info) = multi_byte_chars.next_if(|c| c.byte_index < line.end_index) {
         if char_info.byte_index >= byte_index {
           let char_length = byte_index - last_byte_index;
           return last_char_index + char_length;
@@ -323,9 +311,13 @@ impl TextLines {
   ) -> LineAndColumnDisplay {
     let line_and_column_index = self.line_and_column_index(byte_index);
     let line = &self.lines[line_and_column_index.line_index];
+    // tabs before the byte index minus the tabs before this line
     let tab_char_count = self
-      .line_tab_chars(line)
-      .partition_point(|tab_index| *tab_index < byte_index);
+      .tab_chars
+      .partition_point(|tab_index| *tab_index < byte_index)
+      - self
+        .tab_chars
+        .partition_point(|tab_index| *tab_index < line.start_index);
 
     LineAndColumnDisplay {
       line_number: line_and_column_index.line_index + 1,
@@ -361,12 +353,16 @@ impl TextLines {
   /// that character.
   fn column_indexes(&self, line_index: usize, byte_index: usize) -> ColumnIndexes {
     let line = &self.lines[line_index];
-    let multi_byte_chars = self.line_multi_byte_chars(line);
-    let prev_char_count =
-      multi_byte_chars.partition_point(|char_info| char_info.byte_index < byte_index);
-    match prev_char_count.checked_sub(1) {
+    let prev_char_count = self
+      .multi_byte_chars
+      .partition_point(|char_info| char_info.byte_index < byte_index);
+    // only use the previous multi-byte char when it's on this line
+    let prev_char_index = prev_char_count
+      .checked_sub(1)
+      .filter(|i| self.multi_byte_chars[*i].byte_index >= line.start_index);
+    match prev_char_index {
       Some(prev_char_index) => {
-        let prev_char = &multi_byte_chars[prev_char_index];
+        let prev_char = &self.multi_byte_chars[prev_char_index];
         let prev_char_end = prev_char.end_byte_index();
         if byte_index < prev_char_end {
           ColumnIndexes {
@@ -391,6 +387,14 @@ impl TextLines {
         }
       }
     }
+  }
+
+  fn line_multi_byte_chars(&self, line: &TextLine) -> &[MultiByteCharInfo] {
+    let start = self
+      .multi_byte_chars
+      .partition_point(|c| c.byte_index < line.start_index);
+    let len = self.multi_byte_chars[start..].partition_point(|c| c.byte_index < line.end_index);
+    &self.multi_byte_chars[start..start + len]
   }
 }
 
