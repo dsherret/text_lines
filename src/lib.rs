@@ -40,13 +40,13 @@ struct MultiByteCharInfo {
 struct TextLine {
   start_index: usize,
   end_index: usize,
-  multi_byte_chars: Vec<MultiByteCharInfo>,
-  tab_chars: Vec<usize>,
 }
 
 #[derive(Debug)]
 pub struct TextLines {
   lines: Vec<TextLine>,
+  multi_byte_chars: Vec<MultiByteCharInfo>,
+  tab_chars: Vec<usize>,
   indent_width: usize,
 }
 
@@ -86,8 +86,6 @@ impl TextLines {
           } else {
             byte_index
           },
-          multi_byte_chars: std::mem::take(&mut multi_byte_chars),
-          tab_chars: std::mem::take(&mut tab_chars),
         });
         last_line_start = byte_index + 1;
         line_char_index = 0;
@@ -114,14 +112,33 @@ impl TextLines {
     lines.push(TextLine {
       start_index: last_line_start,
       end_index: text.len(),
-      multi_byte_chars,
-      tab_chars,
     });
+    lines.shrink_to_fit();
+    multi_byte_chars.shrink_to_fit();
+    tab_chars.shrink_to_fit();
 
     Self {
       lines,
+      multi_byte_chars,
+      tab_chars,
       indent_width,
     }
+  }
+
+  fn line_multi_byte_chars(&self, line: &TextLine) -> &[MultiByteCharInfo] {
+    let start = self
+      .multi_byte_chars
+      .partition_point(|c| c.byte_index < line.start_index);
+    let end = self
+      .multi_byte_chars
+      .partition_point(|c| c.byte_index < line.end_index);
+    &self.multi_byte_chars[start..end.max(start)]
+  }
+
+  fn line_tab_chars(&self, line: &TextLine) -> &[usize] {
+    let start = self.tab_chars.partition_point(|i| *i < line.start_index);
+    let end = self.tab_chars.partition_point(|i| *i < line.end_index);
+    &self.tab_chars[start..end.max(start)]
   }
 
   /// Gets the number of lines in the text.
@@ -177,13 +194,13 @@ impl TextLines {
   /// Gets the byte position from the provided line and column index.
   pub fn byte_index(&self, line_and_column: LineAndColumnIndex) -> usize {
     let line = &self.lines[line_and_column.line_index];
+    let multi_byte_chars = self.line_multi_byte_chars(line);
     let column_index = line_and_column.column_index;
-    let prev_char_count = line
-      .multi_byte_chars
-      .partition_point(|char_info| char_info.line_char_index < column_index);
+    let prev_char_count =
+      multi_byte_chars.partition_point(|char_info| char_info.line_char_index < column_index);
     let byte_index = match prev_char_count.checked_sub(1) {
       Some(prev_char_index) => {
-        let prev_char = &line.multi_byte_chars[prev_char_index];
+        let prev_char = &multi_byte_chars[prev_char_index];
         // the remaining characters until the column are single byte
         prev_char.end_byte_index() + (column_index - prev_char.line_char_index - 1)
       }
@@ -201,7 +218,7 @@ impl TextLines {
 
     let mut lines = self.lines.iter().peekable();
     while let Some(line) = lines.next() {
-      for char_info in &line.multi_byte_chars {
+      for char_info in self.line_multi_byte_chars(line) {
         let char_length = char_info.byte_index - last_byte_index;
         if last_char_index + char_length >= char_index {
           let byte_diff = char_index - last_char_index;
@@ -238,7 +255,7 @@ impl TextLines {
     let mut last_char_index = 0;
     let mut last_byte_index = 0;
     while let Some(line) = lines.next() {
-      for char_info in &line.multi_byte_chars {
+      for char_info in self.line_multi_byte_chars(line) {
         if char_info.byte_index >= byte_index {
           let char_length = byte_index - last_byte_index;
           return last_char_index + char_length;
@@ -274,7 +291,7 @@ impl TextLines {
     let line_index = self.line_index(byte_index);
     LineAndColumnIndex {
       line_index,
-      column_index: self.lines[line_index].column_indexes(byte_index).char_index,
+      column_index: self.column_indexes(line_index, byte_index).char_index,
     }
   }
 
@@ -289,9 +306,7 @@ impl TextLines {
     let line_index = self.line_index(byte_index);
     LineAndColumnIndex {
       line_index,
-      column_index: self.lines[line_index]
-        .column_indexes(byte_index)
-        .utf16_index,
+      column_index: self.column_indexes(line_index, byte_index).utf16_index,
     }
   }
 
@@ -308,8 +323,8 @@ impl TextLines {
   ) -> LineAndColumnDisplay {
     let line_and_column_index = self.line_and_column_index(byte_index);
     let line = &self.lines[line_and_column_index.line_index];
-    let tab_char_count = line
-      .tab_chars
+    let tab_char_count = self
+      .line_tab_chars(line)
       .partition_point(|tab_index| *tab_index < byte_index);
 
     LineAndColumnDisplay {
@@ -339,25 +354,19 @@ impl TextLines {
       );
     }
   }
-}
 
-struct ColumnIndexes {
-  char_index: usize,
-  utf16_index: usize,
-}
-
-impl TextLine {
   /// Gets the column indexes of the provided byte index on this line.
   ///
   /// A byte index in the middle of a character resolves to the start of
   /// that character.
-  fn column_indexes(&self, byte_index: usize) -> ColumnIndexes {
-    let prev_char_count = self
-      .multi_byte_chars
-      .partition_point(|char_info| char_info.byte_index < byte_index);
+  fn column_indexes(&self, line_index: usize, byte_index: usize) -> ColumnIndexes {
+    let line = &self.lines[line_index];
+    let multi_byte_chars = self.line_multi_byte_chars(line);
+    let prev_char_count =
+      multi_byte_chars.partition_point(|char_info| char_info.byte_index < byte_index);
     match prev_char_count.checked_sub(1) {
       Some(prev_char_index) => {
-        let prev_char = &self.multi_byte_chars[prev_char_index];
+        let prev_char = &multi_byte_chars[prev_char_index];
         let prev_char_end = prev_char.end_byte_index();
         if byte_index < prev_char_end {
           ColumnIndexes {
@@ -375,7 +384,7 @@ impl TextLine {
       }
       None => {
         // the byte index is before the start index when it's in the BOM
-        let single_byte_count = byte_index.saturating_sub(self.start_index);
+        let single_byte_count = byte_index.saturating_sub(line.start_index);
         ColumnIndexes {
           char_index: single_byte_count,
           utf16_index: single_byte_count,
@@ -383,6 +392,11 @@ impl TextLine {
       }
     }
   }
+}
+
+struct ColumnIndexes {
+  char_index: usize,
+  utf16_index: usize,
 }
 
 impl MultiByteCharInfo {
