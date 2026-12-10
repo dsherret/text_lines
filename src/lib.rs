@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 const BOM_CHAR: char = '\u{FEFF}';
 
 #[cfg_attr(
