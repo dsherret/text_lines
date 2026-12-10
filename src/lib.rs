@@ -393,8 +393,10 @@ impl TextLines {
     let start = self
       .multi_byte_chars
       .partition_point(|c| c.byte_index < line.start_index);
-    let len = self.multi_byte_chars[start..].partition_point(|c| c.byte_index < line.end_index);
-    &self.multi_byte_chars[start..start + len]
+    let end = self
+      .multi_byte_chars
+      .partition_point(|c| c.byte_index < line.end_index);
+    &self.multi_byte_chars[start..end]
   }
 }
 
